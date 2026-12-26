@@ -1,0 +1,103 @@
+version: "3.8"
+
+services:
+  proxyguard:
+    image: proxyguard/proxyguard:latest
+    container_name: proxyguard
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "81:81"
+    environment:
+      # Database
+      PG_DB_HOST: db
+      PG_DB_PORT: 5432
+      PG_DB_NAME: proxyguard
+      PG_DB_USER: proxyguard
+      PG_DB_PASSWORD: ${DB_PASSWORD:-supersecretpassword}
+      
+      # Redis
+      PG_REDIS_HOST: redis
+      PG_REDIS_PORT: 6379
+      PG_REDIS_PASSWORD: ${REDIS_PASSWORD:-redispassword}
+      
+      # Application
+      PG_SECRET_KEY: ${SECRET_KEY:-change-this-to-a-32-char-minimum-secret-key}
+      PG_ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@proxyguard.local}
+      PG_ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      PG_BASE_URL: ${BASE_URL:-http://localhost:81}
+      
+      # SSL
+      PG_SSL_ENABLED: "true"
+      PG_SSL_AUTO_RENEW: "true"
+      PG_SSL_EMAIL: ${SSL_EMAIL:-admin@proxyguard.local}
+      
+      # OIDC
+      PG_OIDC_ENABLED: "true"
+      PG_OIDC_SESSION_TIMEOUT: "3600"
+      
+      # Logging
+      PG_LOG_LEVEL: info
+      PG_AUDIT_LOG_ENABLED: "true"
+    volumes:
+      - nginx_data:/etc/nginx/conf.d
+      - ssl_data:/etc/letsencrypt
+      - proxyguard_logs:/var/log/nginx
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - proxyguard-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:81/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  db:
+    image: postgres:15-alpine
+    container_name: proxyguard-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: proxyguard
+      POSTGRES_USER: proxyguard
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-supersecretpassword}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxyguard"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - proxyguard-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: proxyguard-redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-redispassword} --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redispassword}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - proxyguard-net
+
+volumes:
+  nginx_data:
+  ssl_data:
+  db_data:
+  redis_data:
+  proxyguard_logs:
+
+networks:
+  proxyguard-net:
+    driver: bridge
