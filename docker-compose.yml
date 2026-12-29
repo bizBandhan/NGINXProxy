@@ -1,14 +1,43 @@
 version: "3.8"
 
 services:
-  proxyguard:
-    image: proxyguard/proxyguard:latest
-    container_name: proxyguard
+  # NGINX + OpenResty Gateway
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: proxyguard-nginx
     restart: unless-stopped
     ports:
       - "80:80"
       - "443:443"
       - "81:81"
+    volumes:
+      - nginx_/etc/nginx/conf.d
+      - ssl_/etc/letsencrypt
+      - certbot_/var/www/certbot
+      - nginx_logs:/var/log/nginx
+    depends_on:
+      api:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+    networks:
+      - proxyguard-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Backend API
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: proxyguard-api
+    restart: unless-stopped
     environment:
       # Database
       PG_DB_HOST: db
@@ -41,9 +70,8 @@ services:
       PG_LOG_LEVEL: info
       PG_AUDIT_LOG_ENABLED: "true"
     volumes:
-      - nginx_data:/etc/nginx/conf.d
-      - ssl_data:/etc/letsencrypt
-      - proxyguard_logs:/var/log/nginx
+      - nginx_/etc/nginx/conf.d
+      - ssl_/etc/letsencrypt
     depends_on:
       db:
         condition: service_healthy
@@ -52,12 +80,29 @@ services:
     networks:
       - proxyguard-net
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:81/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 40s
 
+  # Frontend Dashboard
+  dashboard:
+    build:
+      context: ./apps/dashboard
+      dockerfile: Dockerfile
+    container_name: proxyguard-dashboard
+    restart: unless-stopped
+    networks:
+      - proxyguard-net
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # PostgreSQL Database
   db:
     image: postgres:15-alpine
     container_name: proxyguard-db
@@ -67,36 +112,38 @@ services:
       POSTGRES_USER: proxyguard
       POSTGRES_PASSWORD: ${DB_PASSWORD:-supersecretpassword}
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - db_/var/lib/postgresql/data
+    networks:
+      - proxyguard-net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U proxyguard"]
       interval: 5s
       timeout: 5s
       retries: 5
-    networks:
-      - proxyguard-net
 
+  # Redis Cache
   redis:
     image: redis:7-alpine
     container_name: proxyguard-redis
     restart: unless-stopped
     command: redis-server --requirepass ${REDIS_PASSWORD:-redispassword} --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
-      - redis_data:/data
+      - redis_/data
+    networks:
+      - proxyguard-net
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redispassword}", "ping"]
       interval: 5s
       timeout: 5s
       retries: 5
-    networks:
-      - proxyguard-net
 
 volumes:
-  nginx_data:
-  ssl_data:
-  db_data:
-  redis_data:
-  proxyguard_logs:
+  nginx_
+  ssl_
+  certbot_
+  db_
+  redis_
+  nginx_logs:
 
 networks:
   proxyguard-net:
